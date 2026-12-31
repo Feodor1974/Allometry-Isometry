@@ -1,0 +1,155 @@
+# -*- coding: utf-8 -*-
+# Cell-ready version of Script_1 (same logic, paths hardcoded for Colab)
+INPUT = "Raw data_Allometry.xlsx"
+OUTPUT = "Manuscript_Tables.docx"
+DECIMALS = 2
+
+import numpy as np
+import pandas as pd
+from docx import Document
+from docx.shared import Pt
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+
+PARAM_ROWS = {
+    "BL": (2, 22), "Ed": (23, 43), "Pod": (44, 64),
+    "P1l": (65, 85), "Bd": (86, 106), "Cpd": (107, 127),
+}
+BLOCKS = {
+    "Roach_I": {"cols": list(range(1, 6)), "ages": list("abcde"),
+                "species": "Roach", "stage": "I"},
+    "Roach_II": {"cols": list(range(7, 16)),
+                 "ages": [str(i) for i in range(1, 10)],
+                 "species": "Roach", "stage": "II"},
+    "Perch_I": {"cols": list(range(17, 23)), "ages": list("abcdef"),
+                "species": "Perch", "stage": "I"},
+    "Perch_II": {"cols": list(range(24, 32)),
+                 "ages": [str(i) for i in range(1, 9)],
+                 "species": "Perch", "stage": "II"},
+}
+TRAITS = ["Ed", "Pod", "P1l", "Bd", "Cpd"]
+TRAIT_RATIO_HEADERS = ["Ed/BL", "Pod/BL", "P1l/BL", "Bd/BL", "Cpd/BL"]
+SPECIES = ["Roach", "Perch"]
+
+raw = pd.read_excel(INPUT, sheet_name="Sheet 1", header=None)
+rows = []
+for group, info in BLOCKS.items():
+    for age_index, age in enumerate(info["ages"]):
+        col = info["cols"][age_index]
+        for i in range(20):
+            rec = {"Group": group, "Species": info["species"],
+                   "Stage": info["stage"], "Age": age,
+                   "Cluster_ID": f"{group}_{age}"}
+            for param, (r0, _r1) in PARAM_ROWS.items():
+                rec[param] = pd.to_numeric(raw.iloc[r0 + i, col], errors="coerce")
+            rows.append(rec)
+df = pd.DataFrame(rows)
+
+expected_n = sum(len(v["ages"]) * 20 for v in BLOCKS.values())
+assert len(df) == expected_n, f"Parsed {len(df)} rows, expected {expected_n}"
+numeric = ["BL"] + TRAITS
+assert not df[numeric].isna().any().any(), "Missing/non-numeric cells"
+assert np.isfinite(df[numeric].to_numpy(dtype=float)).all(), "Non-finite values"
+assert (df[numeric] > 0).all().all(), "Measurements must be positive"
+assert (df.groupby("Cluster_ID").size() == 20).all(), "Every class must have 20 fish"
+for trait in TRAITS:
+    df[f"Theta_{trait}"] = df[trait] / df["BL"]
+
+stats = {}
+for (sp, stage, age), g in df.groupby(["Species", "Stage", "Age"], sort=False):
+    rec = {"n": len(g), "BL": g["BL"].mean()}
+    for t in TRAITS:
+        rec[t] = g[t].mean()
+        rec[f"Theta_{t}"] = g[f"Theta_{t}"].mean()
+    stats[(sp, stage, age)] = rec
+print(f"Loaded {len(df)} fish, {df['Cluster_ID'].nunique()} classes.")
+
+def _set_cell(cell, text, bold=False, size=9):
+    cell.text = ""
+    run = cell.paragraphs[0].add_run(str(text))
+    run.bold = bold
+    run.font.size = Pt(size)
+
+def _caption(doc, text):
+    p = doc.add_paragraph()
+    r = p.add_run(text)
+    r.bold = True
+    r.font.size = Pt(10)
+    p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+
+doc = Document()
+doc.add_heading("Descriptive manuscript tables (generated from the frozen raw dataset)", level=1)
+doc.add_paragraph("All values are class means (n = 20 fish per class), rounded to two decimals. "
+                  "Tables 2 and 3 contain descriptive values only; no inference is drawn from "
+                  "these ratios (see the log-log analysis in the Results).")
+
+roach_ages = BLOCKS["Roach_I"]["ages"] + BLOCKS["Roach_II"]["ages"]
+perch_ages = BLOCKS["Perch_I"]["ages"] + BLOCKS["Perch_II"]["ages"]
+labels = list("abcdef") + [str(i) for i in range(1, 10)]
+
+_caption(doc, "Table 1. Mean values of morphometric parameters (cm) by age and size group: "
+             "body length (BL), eye diameter (Ed), postorbital distance (Pod), "
+             "pectoral fin length (P1l), body depth (Bd), caudal peduncle depth (Cpd).")
+tbl = doc.add_table(rows=2 + len(labels), cols=13)
+tbl.style = "Table Grid"
+tbl.cell(0, 0).merge(tbl.cell(1, 0)); _set_cell(tbl.cell(0, 0), "Age", bold=True)
+tbl.cell(0, 1).merge(tbl.cell(0, 6))
+_set_cell(tbl.cell(0, 1), "Mean values of morphometric parameters (cm): Roach", bold=True)
+tbl.cell(0, 7).merge(tbl.cell(0, 12))
+_set_cell(tbl.cell(0, 7), "Mean values of morphometric parameters (cm): Perch", bold=True)
+for j, p_ in enumerate(["BL", "Ed", "Pod", "P1l", "Bd", "Cpd"]):
+    _set_cell(tbl.cell(1, 1 + j), p_, bold=True)
+    _set_cell(tbl.cell(1, 7 + j), p_, bold=True)
+for i, age in enumerate(labels):
+    row = 2 + i
+    _set_cell(tbl.cell(row, 0), age)
+    if age in roach_ages:
+        stage = "I" if age in BLOCKS["Roach_I"]["ages"] else "II"
+        r = stats[("Roach", stage, age)]
+        for j, p_ in enumerate(["BL"] + TRAITS):
+            _set_cell(tbl.cell(row, 1 + j), round(r[p_], DECIMALS))
+    if age in perch_ages:
+        stage = "I" if age in BLOCKS["Perch_I"]["ages"] else "II"
+        r = stats[("Perch", stage, age)]
+        for j, p_ in enumerate(["BL"] + TRAITS):
+            _set_cell(tbl.cell(row, 7 + j), round(r[p_], DECIMALS))
+
+for stage, stage_label in [("I", "I"), ("II", "II")]:
+    doc.add_paragraph()
+    _caption(doc, f"Table {'2' if stage=='I' else '3'}. Mean relative proportions (Theta = trait/BL) "
+                 f"in subsample [{stage_label}] ({'0+' if stage=='I' else '1+ and older'}), roach and perch. "
+                 "Descriptive values only; no regression coefficients are reported.")
+    ra = BLOCKS[f"Roach_{stage}"]["ages"]
+    pa = BLOCKS[f"Perch_{stage}"]["ages"]
+    n_data = max(len(ra), len(pa))
+    t2 = doc.add_table(rows=2 + n_data, cols=12)
+    t2.style = "Table Grid"
+    t2.cell(0, 0).merge(t2.cell(1, 0)); _set_cell(t2.cell(0, 0), "Roach BL, cm", bold=True)
+    t2.cell(0, 1).merge(t2.cell(0, 5))
+    _set_cell(t2.cell(0, 1), f"Roach, subsample [{stage_label}]", bold=True)
+    t2.cell(0, 6).merge(t2.cell(1, 6)); _set_cell(t2.cell(0, 6), "Perch BL, cm", bold=True)
+    t2.cell(0, 7).merge(t2.cell(0, 11))
+    _set_cell(t2.cell(0, 7), f"Perch, subsample [{stage_label}]", bold=True)
+    for j, h in enumerate(TRAIT_RATIO_HEADERS):
+        _set_cell(t2.cell(1, 1 + j), h, bold=True)
+        _set_cell(t2.cell(1, 6 + j), h, bold=True)
+    for i in range(n_data):
+        row = 2 + i
+        if i < len(ra):
+            r = stats[("Roach", stage, ra[i])]
+            _set_cell(t2.cell(row, 0), round(r["BL"], DECIMALS))
+            for j, t_ in enumerate(TRAITS):
+                _set_cell(t2.cell(row, 1 + j), round(r[f"Theta_{t_}"], DECIMALS))
+        else:
+            for c in range(6):
+                _set_cell(t2.cell(row, c), "")
+        if i < len(pa):
+            r = stats[("Perch", stage, pa[i])]
+            _set_cell(t2.cell(row, 6), round(r["BL"], DECIMALS))
+            for j, t_ in enumerate(TRAITS):
+                _set_cell(t2.cell(row, 7 + j), round(r[f"Theta_{t_}"], DECIMALS))
+        else:
+            for c in range(6, 12):
+                _set_cell(t2.cell(row, c), "")
+
+doc.save(OUTPUT)
+print("Saved:", OUTPUT)
